@@ -20,6 +20,10 @@ internal class UsageReader: Reader<Battery_Usage> {
     
     private var usage: Battery_Usage = Battery_Usage()
     private let readLock = NSLock()
+    // Adapter rating is static; cache the EC value after the first successful
+    // read so we don't open a (leaking) AMDRyzenCPUPowerManagement UserClient
+    // on every battery refresh.
+    private var cachedECAdapterWatts: Int? = nil
     
     public override func setup() {
         self.defaultInterval = 5
@@ -278,6 +282,12 @@ internal class UsageReader: Reader<Battery_Usage> {
     }
     
     private func readECAdapterWatts() -> Int? {
+        // Static hardware value: return the cached reading without spawning
+        // another helper/UserClient. A fresh read is only attempted until the
+        // first success (e.g. right after boot, before the service is ready).
+        if let cached = self.cachedECAdapterWatts, cached > 0 {
+            return cached
+        }
         let helper = "/Users/law/WorkBuddy/amdpwr/adapter-helper"
         guard FileManager.default.isExecutableFile(atPath: helper) else { return nil }
         let task = Process()
@@ -290,7 +300,8 @@ internal class UsageReader: Reader<Battery_Usage> {
         task.waitUntilExit()
         guard task.terminationStatus == 0,
               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let watts = (obj["watts"] as? NSNumber)?.intValue else { return nil }
+              let watts = (obj["watts"] as? NSNumber)?.intValue, watts > 0 else { return nil }
+        self.cachedECAdapterWatts = watts
         return watts
     }
     
