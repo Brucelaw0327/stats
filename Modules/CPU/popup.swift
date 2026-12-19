@@ -302,7 +302,15 @@ internal class Popup: PopupWrapper {
         (self.userColorView, _, self.userField) = popupWithColorRow(container, color: self.userColor, title: "\(localizedString("User")):", value: "")
         (self.idleColorView, _, self.idleField) = popupWithColorRow(container, color: self.idleColor.withAlphaComponent(0.5), title: "\(localizedString("Idle")):", value: "")
         
-        if !isARM {
+        // Local adaptation: pmset -g therm has no data on this AMD hackintosh
+        // (no SMC thermal-warning keys), so hide the always-empty limit rows.
+        let isAMD: Bool = {
+            var buf = [CChar](repeating: 0, count: 128)
+            var size = buf.count
+            guard sysctlbyname("machdep.cpu.brand_string", &buf, &size, nil, 0) == 0 else { return false }
+            return String(cString: buf).contains("AMD")
+        }()
+        if !isARM && !isAMD {
             self.shedulerLimitField = popupRow(container, title: "\(localizedString("Scheduler limit")):", value: "").1
             self.speedLimitField = popupRow(container, title: "\(localizedString("Speed limit")):", value: "").1
         }

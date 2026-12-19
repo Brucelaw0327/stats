@@ -40,6 +40,9 @@ internal class Popup: PopupWrapper {
     private var adapterPowerField: NSTextField? = nil
     private var adapterCurrentField: NSTextField? = nil
     private var adapterVoltageField: NSTextField? = nil
+    private var adapterPowerRow: NSView? = nil
+    private var adapterCurrentRow: NSView? = nil
+    private var adapterVoltageRow: NSView? = nil
     
     private var processesView: NSView? = nil
     private var processes: ProcessesView? = nil
@@ -101,6 +104,9 @@ internal class Popup: PopupWrapper {
         self.adapterPowerField = nil
         self.adapterCurrentField = nil
         self.adapterVoltageField = nil
+        self.adapterPowerRow = nil
+        self.adapterCurrentRow = nil
+        self.adapterVoltageRow = nil
         self.processesView = nil
         self.processes = nil
     }
@@ -281,9 +287,15 @@ internal class Popup: PopupWrapper {
         view.addArrangedSubview(SeparatorView(label: localizedString("Power adapter")))
         
         self.chargingStateField = popupRow(view, title: "\(localizedString("Is charging")):", value: "").1
-        self.adapterPowerField = popupRow(view, title: "\(localizedString("Power")):", value: "0 W").1
-        self.adapterCurrentField = popupRow(view, title: "\(localizedString("Current")):", value: "0 mA").1
-        self.adapterVoltageField = popupRow(view, title: "\(localizedString("Voltage")):", value: "0 V").1
+        let powerRow = popupRow(view, title: "\(localizedString("Power")):", value: "0 W")
+        self.adapterPowerField = powerRow.1
+        self.adapterPowerRow = powerRow.2
+        let currentRow = popupRow(view, title: "\(localizedString("Current")):", value: "0 mA")
+        self.adapterCurrentField = currentRow.1
+        self.adapterCurrentRow = currentRow.2
+        let voltageRow = popupRow(view, title: "\(localizedString("Voltage")):", value: "0 V")
+        self.adapterVoltageField = voltageRow.1
+        self.adapterVoltageRow = voltageRow.2
         
         self.adapterView = view
         
@@ -374,12 +386,21 @@ internal class Popup: PopupWrapper {
             if value.ACwatts > 0 {
                 power = power.isEmpty ? "\(value.ACwatts) W" : "\(power) / \(value.ACwatts) W"
             }
-            self.adapterPowerField?.stringValue = power.isEmpty ? "0 W" : power
+            // Local adaptation: hide rows that have no real data instead of
+            // showing a misleading n/a / 0 value.
+            self.adapterPowerRow?.isHidden = power.isEmpty
+            self.adapterPowerField?.stringValue = power
+            self.adapterPowerField?.toolTip = value.ACwatts > 0 ? "EC \(localizedString("Rated adapter power")): \(value.ACwatts) W" : nil
             
-            let adapterCurrent = value.adapterVoltage > 0 ? Int((value.adapterPower / value.adapterVoltage) * 1000) : 0
-            self.adapterCurrentField?.stringValue = "\(adapterCurrent) mA"
+            let hasAdapterV = value.adapterVoltage > 0
+            self.adapterCurrentRow?.isHidden = !hasAdapterV
+            self.adapterVoltageRow?.isHidden = !hasAdapterV
+            if hasAdapterV {
+                let adapterCurrent = Int((value.adapterPower / value.adapterVoltage) * 1000)
+                self.adapterCurrentField?.stringValue = "\(adapterCurrent) mA"
+                self.adapterVoltageField?.stringValue = "\(value.adapterVoltage.roundTo(decimalPlaces: 2)) V"
+            }
             self.adapterCurrentField?.toolTip = "\(localizedString("Charging")): \(value.chargingCurrent) mA"
-            self.adapterVoltageField?.stringValue = "\(value.adapterVoltage.roundTo(decimalPlaces: 2)) V"
             self.adapterVoltageField?.toolTip = "\(localizedString("Charging")): \((Double(value.chargingVoltage)/1000).roundTo(decimalPlaces: 2)) V"
         }
         

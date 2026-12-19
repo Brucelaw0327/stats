@@ -42,8 +42,12 @@ internal class Popup: PopupWrapper {
     private var lineChartFixedScale: Double = 1
     
     private var aneField: NSTextField? = nil
+    private var temperatureField: NSTextField? = nil
     private var memoryField: NSTextField? = nil
     private var fpsField: NSTextField? = nil
+    private var bandwidthField: NSTextField? = nil
+    private var codecField: NSTextField? = nil
+    private var clockField: NSTextField? = nil
     
     public init(_ module: ModuleType) {
         super.init(module, frame: NSRect(x: 0, y: 0, width: Constants.Popup.width, height: 0))
@@ -70,8 +74,12 @@ internal class Popup: PopupWrapper {
         self.processesView = nil
         self.usageCircle = nil
         self.aneField = nil
+        self.temperatureField = nil
         self.memoryField = nil
         self.fpsField = nil
+        self.bandwidthField = nil
+        self.codecField = nil
+        self.clockField = nil
         self.chart = nil
         self.memoryChart = nil
     }
@@ -93,7 +101,13 @@ internal class Popup: PopupWrapper {
     // MARK: - Views
     
     private func initDashboard() -> NSView {
-        let view: NSStackView = NSStackView(frame: NSRect(x: 0, y: 0, width: self.frame.width, height: Constants.Popup.dashboardHeight))
+        #if arch(x86_64)
+        // Five rows on x86_64 (temperature, memory, bandwidth, codec, clock).
+        let dashboardHeight: CGFloat = 148
+        #else
+        let dashboardHeight: CGFloat = Constants.Popup.dashboardHeight
+        #endif
+        let view: NSStackView = NSStackView(frame: NSRect(x: 0, y: 0, width: self.frame.width, height: dashboardHeight))
         view.heightAnchor.constraint(equalToConstant: view.bounds.height).isActive = true
         view.orientation = .horizontal
         view.distribution = .fillEqually
@@ -128,9 +142,45 @@ internal class Popup: PopupWrapper {
         )
         self.fpsField = fps.valueView
         
+        #if arch(x86_64)
+        let temperature = PopupDashboardDetailsRow(
+            icon: "thermometer.medium",
+            title: localizedString("Temperature"),
+            dafaultValue: "n/a"
+        )
+        self.temperatureField = temperature.valueView
+        details.addArrangedSubview(temperature)
+        #else
         details.addArrangedSubview(ane)
+        #endif
         details.addArrangedSubview(memory)
+        #if arch(arm64)
         details.addArrangedSubview(fps)
+        #else
+        // Local adaptation: x86_64 has no Apple DCP frame counter (FPS stays n/a),
+        // so on NVIDIA show the RM perfmon engine figures instead.
+        let bandwidth = PopupDashboardDetailsRow(
+            icon: "speedometer",
+            title: localizedString("Memory bandwidth"),
+            dafaultValue: "n/a"
+        )
+        self.bandwidthField = bandwidth.valueView
+        details.addArrangedSubview(bandwidth)
+        let codec = PopupDashboardDetailsRow(
+            icon: "video",
+            title: "Encoder / Decoder",
+            dafaultValue: "n/a"
+        )
+        self.codecField = codec.valueView
+        details.addArrangedSubview(codec)
+        let clock = PopupDashboardDetailsRow(
+            icon: "gauge",
+            title: "Clock (core / mem)",
+            dafaultValue: "n/a"
+        )
+        self.clockField = clock.valueView
+        details.addArrangedSubview(clock)
+        #endif
         
         view.addArrangedSubview(chart)
         view.addArrangedSubview(details)
@@ -251,8 +301,32 @@ internal class Popup: PopupWrapper {
             self.usageCircle?.display()
         }
         self.aneField?.stringValue = value.aneUtilization.map { "\(Int($0*100))%" } ?? "n/a"
-        self.memoryField?.stringValue = value.memory.map { Units(bytes: Int64($0)).getReadableMemory(style: .memory) } ?? "n/a"
+        self.temperatureField?.stringValue = value.temperature.map { String(format: "%.0f°C", $0) } ?? "n/a"
+        if let memory = value.memory {
+            let used = Units(bytes: Int64(memory)).getReadableMemory(style: .memory)
+            if let limit = value.memoryLimit, limit > 0 {
+                self.memoryField?.stringValue = "\(used) / \(Units(bytes: Int64(limit)).getReadableMemory(style: .memory))"
+            } else {
+                self.memoryField?.stringValue = used
+            }
+        } else {
+            self.memoryField?.stringValue = "n/a"
+        }
         self.fpsField?.stringValue = value.fps.map { "\(Int($0.rounded()))" } ?? "n/a"
+        #if arch(x86_64)
+        self.bandwidthField?.stringValue = value.memoryBandwidthUtilization.map { "\(Int(($0*100).rounded()))%" } ?? "n/a"
+        if let enc = value.encoderUtilization, let dec = value.decoderUtilization {
+            self.codecField?.stringValue = "\(Int((enc*100).rounded()))% / \(Int((dec*100).rounded()))%"
+        } else {
+            self.codecField?.stringValue = "n/a"
+        }
+        if let core = value.coreClock {
+            let mem = value.memoryClock.map { " / \(Int($0.rounded())) MHz" } ?? ""
+            self.clockField?.stringValue = "\(Int(core.rounded())) MHz\(mem)"
+        } else {
+            self.clockField?.stringValue = "n/a"
+        }
+        #endif
         
         self.chart?.display()
     }

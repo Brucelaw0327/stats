@@ -39,6 +39,14 @@ public struct GPU_Info: Codable {
     
     public var memory: Double? = nil
     public var memoryLimit: Double? = nil
+    public var memoryBandwidthUtilization: Double? = nil
+    public var encoderUtilization: Double? = nil
+    public var decoderUtilization: Double? = nil
+    public var coreClock: Double? = nil
+    public var memoryClock: Double? = nil
+    public var pstate: Int? = nil
+    
+    public var temperature: Double? = nil
     
     var historyID: String {
         self.id.isEmpty ? "\(self.IOClass):\(self.model)" : self.id
@@ -208,6 +216,7 @@ public class GPU: Module {
         let selectedGPU: GPU_Info = activeGPUs.first{ $0.model == self.selectedGPU } ?? activeGPU
         guard let utilization = selectedGPU.utilization else {
             self.summaryCallback(nil)
+            self.popupView.loadCallback(selectedGPU)
             return
         }
         self.summaryCallback(utilization)
@@ -240,7 +249,10 @@ public class GPU: Module {
                     case "$tiler": replacement = "\(Int((selectedGPU.tilerUtilization ?? 0)*100))%"
                     case "$ane": replacement = "\(Int((selectedGPU.aneUtilization ?? 0)*100))%"
                     case "$memory": replacement = Units(bytes: Int64(selectedGPU.memory ?? 0)).getReadableMemory(style: .memory)
+                    case "$bandwidth": replacement = selectedGPU.memoryBandwidthUtilization.map { "\(Int(($0*100).rounded()))%" } ?? "n/a"
+                    case "$clock": replacement = selectedGPU.coreClock.map { "\(Int($0.rounded()))MHz" } ?? "n/a"
                     case "$fps": replacement = "\(Int((selectedGPU.fps ?? 0).rounded()))"
+                    case "$temperature": replacement = selectedGPU.temperature.map { "\(Int($0.rounded()))°C" } ?? "n/a"
                     default: return
                     }
                     

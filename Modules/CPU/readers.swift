@@ -21,6 +21,7 @@ internal class LoadReader: Reader<CPU_Load> {
     private let CPUUsageLock: NSLock = NSLock()
     private var previousInfo = host_cpu_load_info()
     private var hasHyperthreadingCores = false
+    private var isAMD = false
     
     private var response: CPU_Load = CPU_Load()
     private var numCPUsU: natural_t = 0
@@ -29,6 +30,11 @@ internal class LoadReader: Reader<CPU_Load> {
     
     public override func setup() {
         self.hasHyperthreadingCores = sysctlByName("hw.physicalcpu") != sysctlByName("hw.logicalcpu")
+        var brand = [CChar](repeating: 0, count: 128)
+        var brandSize = brand.count
+        if sysctlbyname("machdep.cpu.brand_string", &brand, &brandSize, nil, 0) == 0 {
+            self.isAMD = String(cString: brand).contains("AMD")
+        }
         [CTL_HW, HW_NCPU].withUnsafeBufferPointer { mib in
             var sizeOfNumCPUs: size_t = MemoryLayout<uint>.size
             let status = sysctl(processor_info_array_t(mutating: mib.baseAddress), 2, &self.numCPUs, &sizeOfNumCPUs, nil, 0)
@@ -75,7 +81,17 @@ internal class LoadReader: Reader<CPU_Load> {
                 while i < Int(self.usagePerCore.count/2) {
                     a = i*2
                     if self.usagePerCore.indices.contains(a) && self.usagePerCore.indices.contains(a+1) {
-                        self.response.usagePerCore.append((Double(self.usagePerCore[a]) + Double(self.usagePerCore[a+1])) / 2)
+                        let v0 = self.usagePerCore[a]
+                        let v1 = self.usagePerCore[a+1]
+                        // Local adaptation: on AMD hackintosh XNU only accounts
+                        // work on the even logical siblings; the odd ones report
+                        // idle ticks only. Averaging would halve every core bar.
+                        // Take the busy sibling when the other is exactly idle.
+                        if self.isAMD && (v0 == 0 || v1 == 0) {
+                            self.response.usagePerCore.append(max(v0, v1))
+                        } else {
+                            self.response.usagePerCore.append((v0 + v1) / 2)
+                        }
                     }
                     i += 1
                 }
@@ -331,7 +347,16 @@ public class FrequencyReader: Reader<CPU_Frequency> {
     }
     
     public override func read() {
-        guard !self.isReading, !self.eCoreFreqs.isEmpty || !self.pCoreFreqs.isEmpty || !self.sCoreFreqs.isEmpty, self.channels != nil, self.subscription != nil else { return }
+        guard !self.isReading else { return }
+        // Local adaptation: on AMD hackintosh there is no Apple pmgr frequency
+        // table. Read per-core effective frequencies from AMDRyzenCPUPowerManagement.
+        if self.eCoreFreqs.isEmpty && self.pCoreFreqs.isEmpty && self.sCoreFreqs.isEmpty {
+            if let freq = self.readAMDProviderFrequency() {
+                self.callback(CPU_Frequency(value: freq, eCore: nil, pCore: nil, sCore: nil))
+            }
+            return
+        }
+        guard self.channels != nil, self.subscription != nil else { return }
         self.isReading = true
         let minECoreFreq = Double(self.eCoreFreqs.min() ?? 0)
         let minPCoreFreq = Double(self.pCoreFreqs.min() ?? 0)
@@ -399,6 +424,32 @@ public class FrequencyReader: Reader<CPU_Frequency> {
         }
     }
     
+    private func readAMDProviderFrequency() -> Double? {
+        let service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("AMDRyzenCPUPowerManagement"))
+        guard service != 0 else { return nil }
+        defer { IOObjectRelease(service) }
+        var conn: io_connect_t = 0
+        guard IOServiceOpen(service, mach_task_self_, 0, &conn) == KERN_SUCCESS else { return nil }
+        defer { IOServiceClose(conn) }
+        var coreCount: UInt64 = 0
+        var scalarOutCount: UInt32 = 1
+        var freqs = [Float](repeating: 0, count: 16)
+        var structOutSize = MemoryLayout<Float>.size * freqs.count
+        let kr: kern_return_t = withUnsafeMutablePointer(to: &coreCount) { cntPtr in
+            freqs.withUnsafeMutableBytes { raw in
+                IOConnectCallMethod(conn, 2, nil, 0, nil, 0,
+                                    cntPtr, &scalarOutCount,
+                                    raw.baseAddress, &structOutSize)
+            }
+        }
+        guard kr == KERN_SUCCESS else { return nil }
+        let count = min(Int(coreCount), freqs.count)
+        guard count > 0 else { return nil }
+        let valid = freqs.prefix(count).filter { $0.isFinite && $0 > 100 }
+        guard !valid.isEmpty else { return nil }
+        return Double(valid.reduce(0, +) / Float(valid.count))
+    }
+
     private func calculateFrequencies(dict: CFDictionary, freqs: [Int32]) -> Double? {
         guard !freqs.isEmpty else { return nil }
         let items = self.getResidencies(dict: dict)

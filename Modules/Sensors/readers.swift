@@ -11,6 +11,7 @@
 
 import Cocoa
 import Kit
+import Darwin
 
 internal class SensorsReader: Reader<Sensors_List> {
     static let HIDtypes: [SensorType] = [.temperature, .voltage]
@@ -74,6 +75,13 @@ internal class SensorsReader: Reader<Sensors_List> {
         }
     }
     
+    private var isAMDCPU: Bool {
+        var buf = [CChar](repeating: 0, count: 128)
+        var size = buf.count
+        guard sysctlbyname("machdep.cpu.brand_string", &buf, &size, nil, 0) == 0 else { return false }
+        return String(cString: buf).contains("AMD")
+    }
+    
     private func sensors() -> [Sensor_p] {
         var available: [String] = SMC.shared.getAllKeys()
         var list: [Sensor_p] = []
@@ -83,8 +91,25 @@ internal class SensorsReader: Reader<Sensors_List> {
             sensorsList = sensorsList.filter({ $0.platforms.contains(platform) })
         }
         
-        if let count = SMC.shared.getValue("FNum") {
-            list += self.loadFans(Int(count))
+        // Local adaptation for AMD hackintosh (SMCAMDProcessor): TC0E/TC0F/TC0P/TC0T/TC0p
+        // are aliases of the same CPU package temperature. Show a single "CPU Temperature".
+        if self.isAMDCPU {
+            sensorsList = sensorsList.filter({ !["TC0E", "TC0F"].contains($0.key) })
+            for i in sensorsList.indices where sensorsList[i].key == "TC0P" {
+                sensorsList[i].name = "CPU Temperature"
+            }
+        }
+        
+        var fanCount = Int(SMC.shared.getValue("FNum") ?? 0)
+        // Local adaptation: SMCAMDProcessor registers FNum as a constant key but
+        // it reads back 0, so Stats would never load the fans. On AMD detect the
+        // number of fans from the tachometer keys that do return data.
+        if fanCount == 0 && self.isAMDCPU {
+            if SMC.shared.getValue("F0Ac") != nil { fanCount = 1 }
+            if SMC.shared.getValue("F1Ac") != nil { fanCount = 2 }
+        }
+        if fanCount > 0 {
+            list += self.loadFans(fanCount)
         }
         
         available = available.filter({ (key: String) -> Bool in
@@ -93,6 +118,9 @@ internal class SensorsReader: Reader<Sensors_List> {
             default: return false
             }
         })
+        if self.isAMDCPU {
+            available.removeAll(where: { $0 == "TC0T" || $0 == "TC0p" })
+        }
         
         sensorsList.forEach { (s: Sensor) in
             if let idx = available.firstIndex(where: { $0 == s.key }) {
@@ -142,6 +170,11 @@ internal class SensorsReader: Reader<Sensors_List> {
             if s.type == .temperature && (s.value == 0 || s.value > 110) {
                 return false
             } else if s.type == .current && s.value > 100 {
+                return false
+            } else if s.type == .power && SMC.shared.getValue(s.key) == nil {
+                // Local adaptation: on this AMD hackintosh SMCAMDProcessor registers
+                // placeholder power keys (PCPR/PSTR) that never return a value.
+                // Drop them instead of showing a permanent 0 W entry.
                 return false
             }
             return true
@@ -380,12 +413,14 @@ extension SensorsReader {
                 mode = self.getFanMode(i)
             }
             
+            let minFan = SMC.shared.getValue("F\(i)Mn")
+            let maxFan = SMC.shared.getValue("F\(i)Mx")
             list.append(Fan(
                 id: i,
                 key: "F\(i)Ac",
                 name: name ?? "\(localizedString("Fan")) #\(i)",
-                minSpeed: SMC.shared.getValue("F\(i)Mn") ?? 1,
-                maxSpeed: SMC.shared.getValue("F\(i)Mx") ?? 1,
+                minSpeed: minFan ?? (self.isAMDCPU ? 1000 : 1),
+                maxSpeed: maxFan ?? (self.isAMDCPU ? 3000 : 1),
                 value: SMC.shared.getValue("F\(i)Ac") ?? 0,
                 mode: mode
             ))

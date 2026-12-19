@@ -5,7 +5,7 @@
 	<key>Name</key>
 	<string>Sensors</string>
 	<key>State</key>
-	<false/>
+	<true/>
 	<key>Symbol</key>
 	<string>fanblades.fill</string>
 	<key>AlternativeSymbol</key>

@@ -5,7 +5,7 @@
 	<key>Name</key>
 	<string>Bluetooth</string>
 	<key>State</key>
-	<false/>
+	<true/>
 	<key>Symbol</key>
 	<string>point.3.filled.connected.trianglepath.dotted</string>
 	<key>AlternativeSymbol</key>

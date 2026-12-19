@@ -28,6 +28,9 @@ You can use a combination of any of the variables.
 <li><b>$tiler</b>: <small>Tiler utilization.</small></li>
 <li><b>$ane</b>: <small>Apple Neural Engine utilization.</small></li>
 <li><b>$memory</b>: <small>GPU memory usage.</small></li>
+<li><b>$bandwidth</b>: <small>GPU memory bandwidth utilization (NVIDIA RM perfmon).</small></li>
+<li><b>$clock</b>: <small>GPU core clock (NVIDIA RM PMUMON).</small></li>
+<li><b>$temperature</b>: <small>GPU temperature.</small></li>
 <li><b>$fps</b>: <small>Frames per second.</small></li>
 </ul>
 """

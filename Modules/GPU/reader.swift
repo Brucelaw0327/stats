@@ -17,11 +17,16 @@ public struct device {
     public let model: String
     public let pci: String
     public var used: Bool
+    // Local adaptation: VRAM size (bytes) from the display PCI device
+    // ("VRAM,totalMB"), used as the GPU memory limit on this hackintosh where
+    // sysctl "iogpu.wired_limit_mb" does not exist.
+    public var vram: Double? = nil
 }
 
 let vendors: [Data: String] = [
     Data.init([0x86, 0x80, 0x00, 0x00]): "Intel",
-    Data.init([0x02, 0x10, 0x00, 0x00]): "AMD"
+    Data.init([0x02, 0x10, 0x00, 0x00]): "AMD",
+    Data.init([0xde, 0x10, 0x00, 0x00]): "NVIDIA"
 ]
 
 private func maxANEPower(for platform: Platform?) -> Double {
@@ -83,18 +88,25 @@ internal class InfoReader: Reader<GPUs> {
                 error("GPU model not found", log: self.log)
                 return
             }
-            let model = modelName.replacingOccurrences(of: "\0", with: "")
+            let model = modelName.replacingOccurrences(of: "\0", with: "").trimmingCharacters(in: CharacterSet(charactersIn: "\""))
             
             var vendor: String? = nil
             if let v = vendors.first(where: { $0.key == vendorID }) {
                 vendor = v.value
             }
             
+            var vram: Double? = nil
+            if let mb = (dict["VRAM,totalMB"] as? NSNumber)?.doubleValue, mb > 0 {
+                vram = mb * 1024 * 1024
+            } else if let bytes = (dict["VRAM,totalsize"] as? NSNumber)?.doubleValue, bytes > 0 {
+                vram = bytes
+            }
             self.devices.append(device(
                 vendor: vendor,
                 model: model,
                 pci: pci,
-                used: false
+                used: false,
+                vram: vram
             ))
         }
     }
@@ -119,29 +131,47 @@ internal class InfoReader: Reader<GPUs> {
             var id: String = ""
             var vendor: String? = nil
             var model: String = ""
+            var matchedVram: Double? = nil
             let accMatch = (accelerator["IOPCIMatch"] as? String ?? accelerator["IOPCIPrimaryMatch"] as? String ?? "").lowercased()
+            let ioClass = IOClass.lowercased()
+            let isNvidiaAccel = ioClass.contains("nvaccel") || ioClass.contains("nvidia")
             
             for (i, device) in devices.enumerated() {
-                if accMatch.range(of: device.pci) != nil && !device.used {
+                let pciMatch = !accMatch.isEmpty && accMatch.range(of: device.pci) != nil
+                // NVIDIA (NVAccel on hackintosh/NullMoth) only publishes a vendor-wide IOPCIPrimaryMatch,
+                // so match by vendor fallback when the exact PCI id is absent.
+                let vendorFallback = isNvidiaAccel && device.vendor == "NVIDIA"
+                if (pciMatch || vendorFallback) && !device.used {
                     model = device.model
                     vendor = device.vendor
                     id = "\(model) #\(index)"
+                    matchedVram = device.vram
                     devices[i].used = true
                     break
                 }
             }
             
-            let ioClass = IOClass.lowercased()
             var predictModel = ""
             var type: GPU_types = .unknown
             
-            let utilization: Int? = stats["Device Utilization %"] as? Int ?? stats["GPU Activity(%)"] as? Int
+            var utilization: Int? = stats["Device Utilization %"] as? Int ?? stats["GPU Activity(%)"] as? Int
+            // Local adaptation: NullMoth NVAccel 3.4.1 publishes only Temperature(C) in
+            // PerformanceStatistics on this card, even though NVRM's RM exposes live
+            // PERFMON utilization to user space. Fall back to the nvstat-helper probe.
+            var fallbackStats: NVAccelStats? = nil
+            if isNvidiaAccel {
+                fallbackStats = self.queryNVAccelStats()
+            }
             let renderUtilization: Int? = stats["Renderer Utilization %"] as? Int
             let tilerUtilization: Int? = stats["Tiler Utilization %"] as? Int
-            let memory = stats["In use system memory"] as? Int
+            let temperature = (stats["Temperature(C)"] as? NSNumber)?.doubleValue ?? (stats["Temperature"] as? NSNumber)?.doubleValue
+            var memory = stats["In use system memory"] as? Int
+            if memory == nil, let accum = accelerator["PerformanceStatisticsAccum"] as? [String: Any] {
+                memory = (accum["inUseVidMemoryBytes"] as? NSNumber)?.intValue
+            }
             
-            if ioClass == "nvaccelerator" || ioClass.contains("nvidia") { // nvidia
-                predictModel = "Nvidia Graphics"
+            if ioClass == "nvaccelerator" || isNvidiaAccel { // nvidia
+                predictModel = "NVIDIA GPU"
                 type = .discrete
             } else if ioClass.contains("amd") { // amd
                 predictModel = "AMD Graphics"
@@ -169,8 +199,8 @@ internal class InfoReader: Reader<GPUs> {
             if model.isEmpty {
                 model = predictModel
             }
-            if let v = vendor {
-                model = model.removedRegexMatches(pattern: v, replaceWith: "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if let v = vendor, model.hasPrefix(v) {
+                model = String(model.dropFirst(v.count)).trimmingCharacters(in: .whitespacesAndNewlines)
             }
             
             if !self.gpus.list.contains(where: { $0.id == id }) {
@@ -194,6 +224,16 @@ internal class InfoReader: Reader<GPUs> {
                     value = 100
                 }
                 self.gpus.list[idx].utilization = Double(value)/100
+            } else if let value = fallbackStats?.gr, value > 0 || fallbackStats != nil {
+                self.gpus.list[idx].utilization = min(1.0, max(0.0, value / 100.0))
+            }
+            if let f = fallbackStats {
+                self.gpus.list[idx].memoryBandwidthUtilization = min(1.0, max(0.0, f.fb / 100.0))
+                self.gpus.list[idx].encoderUtilization = min(1.0, max(0.0, f.enc / 100.0))
+                self.gpus.list[idx].decoderUtilization = min(1.0, max(0.0, f.dec / 100.0))
+                if f.gpc > 0 { self.gpus.list[idx].coreClock = f.gpc }
+                if f.dram > 0 { self.gpus.list[idx].memoryClock = f.dram }
+                if f.pstate >= 0 { self.gpus.list[idx].pstate = f.pstate }
             }
             if var value = renderUtilization {
                 if value > 100 {
@@ -209,7 +249,17 @@ internal class InfoReader: Reader<GPUs> {
             }
             if let value = memory {
                 self.gpus.list[idx].memory = Double(value)
-                self.gpus.list[idx].memoryLimit = Double(sysctlByName("iogpu.wired_limit_mb"))
+                if let vram = matchedVram {
+                    self.gpus.list[idx].memoryLimit = vram
+                } else {
+                    let wired = Double(sysctlByName("iogpu.wired_limit_mb"))
+                    if wired > 0 {
+                        self.gpus.list[idx].memoryLimit = wired * 1024 * 1024
+                    }
+                }
+            }
+            if let temperature = temperature {
+                self.gpus.list[idx].temperature = temperature
             }
         }
         
@@ -225,6 +275,53 @@ internal class InfoReader: Reader<GPUs> {
         
         self.gpus.list.sort{ !$0.state && $1.state }
         self.callback(self.gpus)
+    }
+    
+    // GPU figures reported by the NVIDIA RM through nvstat-helper:
+    // gr = 3D/graphics engine %, fb = memory bandwidth %, enc / dec = video
+    // encoder / decoder %, gpc / dram = GPU core / memory clocks in MHz,
+    // pstate = current performance state.
+    private struct NVAccelStats {
+        var gr: Double
+        var fb: Double
+        var enc: Double
+        var dec: Double
+        var gpc: Double
+        var dram: Double
+        var pstate: Int
+    }
+
+    private func queryNVAccelStats() -> NVAccelStats? {
+        let helper = "/Users/law/WorkBuddy/nvstat/nvstat-helper"
+        guard FileManager.default.isExecutableFile(atPath: helper) else { return nil }
+        let task = Process()
+        task.executableURL = URL(fileURLWithPath: helper)
+        let out = Pipe()
+        task.standardOutput = out
+        task.standardError = FileHandle.nullDevice
+        do {
+            try task.run()
+        } catch {
+            return nil
+        }
+        let data = out.fileHandleForReading.readDataToEndOfFile()
+        task.waitUntilExit()
+        guard task.terminationStatus == 0,
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let gr = (obj["gr"] as? NSNumber)?.doubleValue else { return nil }
+        let fb = (obj["fb"] as? NSNumber)?.doubleValue ?? 0
+        let enc = (obj["enc"] as? NSNumber)?.doubleValue ?? 0
+        let dec = (obj["dec"] as? NSNumber)?.doubleValue ?? 0
+        let gpc = (obj["gpc"] as? NSNumber)?.doubleValue ?? 0
+        let dram = (obj["dram"] as? NSNumber)?.doubleValue ?? 0
+        let pstate = (obj["pstate"] as? NSNumber)?.intValue ?? -1
+        return NVAccelStats(
+            gr: min(100.0, max(0.0, gr)),
+            fb: min(100.0, max(0.0, fb)),
+            enc: min(100.0, max(0.0, enc)),
+            dec: min(100.0, max(0.0, dec)),
+            gpc: gpc, dram: dram, pstate: pstate
+        )
     }
     
     // MARK: - FPS

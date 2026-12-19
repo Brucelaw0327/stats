@@ -139,6 +139,17 @@ internal class UsageReader: Reader<Battery_Usage> {
         if !isARM {
             self.usage.state = list[kIOPSBatteryHealthKey] as? String
         }
+        // Local adaptation: SMCBatteryManager on this laptop reports
+        // DesignCapacity in single-cell mA·h (14464) while MaxCapacity is in
+        // pack mA·h (4634, 3S). Normalise the design value by the series cell
+        // count so health is not shown as ~32% on a healthy pack.
+        if self.usage.maxCapacity > 0 && self.usage.designedCapacity > self.usage.maxCapacity {
+            let ratio = Double(self.usage.designedCapacity) / Double(self.usage.maxCapacity)
+            let cells = Int(ratio.rounded())
+            if cells >= 2 && cells <= 4 && abs(ratio - Double(cells)) < 0.35 {
+                self.usage.designedCapacity = max(1, self.usage.designedCapacity / cells)
+            }
+        }
         self.usage.health = Int((Double(100 * self.usage.maxCapacity) / Double(self.usage.designedCapacity)).rounded(.toNearestOrEven))
         if self.usage.health > 100 {
             self.usage.health = 100
@@ -158,6 +169,12 @@ internal class UsageReader: Reader<Battery_Usage> {
                let watts = ACList[kIOPSPowerAdapterWattsKey] as? Int {
                 ACwatts = watts
             }
+        }
+        // Local adaptation: on this AMD hackintosh macOS AdapterDetails reports
+        // a bogus 60W while the EC exposes the real adapter rating (AWHG/AWLW,
+        // 230W). Prefer the EC value read via AMDRyzenCPUPowerManagement.
+        if let ecWatts = self.readECAdapterWatts(), ecWatts > 0 {
+            ACwatts = ecWatts
         }
         self.usage.ACwatts = ACwatts
         
@@ -258,6 +275,23 @@ internal class UsageReader: Reader<Battery_Usage> {
             return chargerData.takeRetainedValue() as? [String: Any]
         }
         return nil
+    }
+    
+    private func readECAdapterWatts() -> Int? {
+        let helper = "/Users/law/WorkBuddy/amdpwr/adapter-helper"
+        guard FileManager.default.isExecutableFile(atPath: helper) else { return nil }
+        let task = Process()
+        task.executableURL = URL(fileURLWithPath: helper)
+        let out = Pipe()
+        task.standardOutput = out
+        task.standardError = FileHandle.nullDevice
+        do { try task.run() } catch { return nil }
+        let data = out.fileHandleForReading.readDataToEndOfFile()
+        task.waitUntilExit()
+        guard task.terminationStatus == 0,
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let watts = (obj["watts"] as? NSNumber)?.intValue else { return nil }
+        return watts
     }
     
     private func getAdapterDetails() -> [String: Any]? {
