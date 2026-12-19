@@ -1,5 +1,28 @@
 # Stats
 
+> ## Local fork — AMD hackintosh adaptation (Redmi G 2021 / BIOS 909)
+>
+> This fork is a personal build for an OpenCore hackintosh (Ryzen 7 5800H + RTX 3060, BIOS 909).
+> It is **not** affiliated with upstream exelban/stats and is not intended for general use.
+>
+> **What's changed vs upstream**
+> - **CPU**: per-core bars no longer halve on AMD (odd logical siblings idle); effective frequency is read from `AMDRyzenCPUPowerManagement` on x86.
+> - **Sensors**: deduplicate the AMD temperature aliases (`TC0E/F/T/p`) to a single "CPU Temperature"; add dual fan tachometers from EC; power keys `PCPR/PSTR`.
+> - **Battery**: fix health percentage for 3S battery capacity-unit mismatch; hide adapter Voltage/Current rows when there is no data; show real adapter wattage (230 W) read from EC via `adapter-helper`.
+> - **GPU**: NVIDIA support via `nvstat-helper` — utilization, memory bandwidth, encoder/decoder, core/memory clocks, VRAM total from IORegistry; hide FPS row on x86 (no Apple DCP); avoid n/a rows.
+> - **Modules**: GPU/Sensors/Bluetooth/Clock enabled by default.
+> - **Updates disabled**: `Updater.check()` is stubbed out and the GitHub URL points to this fork, so an upstream release can never overwrite the adapted app.
+>
+> **External helpers** (not part of this repo, built separately):
+> - `~/WorkBuddy/amdpwr/powermode-helper` — read/write EC performance mode (fan curve only).
+> - `~/WorkBuddy/stats-mcp/` — MCP server exposing CPU/memory/sensors/processes (see that project).
+>
+> **Build**: Xcode, Release, x86_64, `ENABLE_USER_SCRIPT_SANDBOXING=NO`.
+> `swiftc`/`clang` helpers must be installed at the absolute paths in the code.
+>
+> ---
+>
+
 <a href="https://github.com/exelban/stats/releases"><p align="center"><img src="https://cdn.mac-stats.com/assets/icon.png" width="120"></p></a>
 
 [![Stats](https://cdn.mac-stats.com/assets/images/menus.png)](https://github.com/exelban/stats/releases)
