@@ -22,7 +22,10 @@ import Bluetooth
 import Clock
 import Remote
 
-let updater = Updater(github: "exelban/stats", url: "https://api.mac-stats.com/release/latest")
+// Local adaptation: point update check at this fork (no releases published),
+// and disable update checks entirely below so the adapted build is never
+// replaced by an upstream binary.
+let updater = Updater(github: "Brucelaw0327/stats", url: "https://api.mac-stats.com/release/latest")
 var modules: [Module] = [
     CPU(),
     GPU(),

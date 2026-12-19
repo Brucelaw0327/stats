@@ -79,6 +79,11 @@ public class Updater {
     }
     
     public func check(force: Bool = false, completion: @escaping (_ result: version_s?, _ error: Error?) -> Void) {
+        // Local adaptation: updates disabled — this build carries machine-specific
+        // patches that would be lost if replaced by an upstream release.
+        completion(nil, "Updates are disabled in this local build")
+        return
+#if false
         if !self.isConnectedToNetwork() {
             completion(nil, "No internet connection")
             return
@@ -119,7 +124,8 @@ public class Updater {
                 url: result.url
             ), nil)
         }
-    }
+    #endif
+}
     
     private func fetchRelease(uri: URL, completion: @escaping (_ result: (tag: String, url: String)?, _ error: Error?) -> Void) {
         let task = URLSession.shared.dataTask(with: uri) { data, _, error in
